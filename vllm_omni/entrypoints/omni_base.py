@@ -782,6 +782,13 @@ class OmniBase(PDDisaggregationMixin):
             stage_metrics[sid_key] = OrchestratorAggregator._merge_stage_metric_event(
                 stage_metrics.get(sid_key), evt, collect_stage_metrics=self.collect_stage_metrics
             )
+            execution = metrics.diffusion_execution.get(rid_key, {}).get(sid)
+            diffusion = execution.get("diffusion") if isinstance(execution, dict) else None
+            if isinstance(diffusion, dict):
+                for key in ("completed_steps", "cached_steps"):
+                    value = diffusion.get(key)
+                    if isinstance(value, int) and not isinstance(value, bool):
+                        stage_metrics[sid_key][key] = value
             stage_metrics[sid_key]["stage_name"] = stage_name or f"stage_{sid}"
             stage_metrics[sid_key]["final_output_type"] = evt_output_type
         if stage_metrics:

@@ -274,6 +274,43 @@ def test_disabled_stage_metrics_preserve_speech_completion_without_full_merge(mo
     assert all(call.kwargs == {"collect_stage_metrics": False} for call in merge.call_args_list)
 
 
+def test_process_single_result_returns_diffusion_cache_step_observations():
+    base = _make_base()
+    base.collect_stage_metrics = True
+    base._enable_ar_profiler = False
+    base.engine.get_stage_metadata.return_value = StageRuntimeInfo(
+        stage_type="diffusion", final_output=True, final_output_type="video", model_stage="h3"
+    )
+    base._publish_request_gauges = MagicMock()
+    metrics = OrchestratorAggregator(1, False, 0.0, 1)
+    request_id = "req-cache-steps"
+    metrics.on_stage_metrics(
+        0,
+        request_id,
+        StageRequestStats(
+            batch_id=0,
+            batch_size=1,
+            num_tokens_in=0,
+            num_tokens_out=0,
+            stage_gen_time_ms=1000.0,
+            rx_transfer_bytes=0,
+            rx_decode_time_ms=0.0,
+            rx_in_flight_time_ms=0.0,
+            stage_stats=StageStats(),
+        ),
+        "video",
+    )
+    metrics.diffusion_execution[request_id][0] = {"diffusion": {"completed_steps": 50, "cached_steps": 15}}
+    result = make_output_msg(request_id, 0, payload="", output_finished=False, images=["video"])
+
+    output = base._process_single_result(result, 0, metrics, {}, 0.0, 0)
+
+    assert output is not None
+    stage_metrics = output.metrics["stage_metrics"]["0"]
+    assert stage_metrics["completed_steps"] == 50
+    assert stage_metrics["cached_steps"] == 15
+
+
 def test_process_single_result_accepts_scalar_pooling_output(mocker):
     base = _make_base()
     base.collect_stage_metrics = False
