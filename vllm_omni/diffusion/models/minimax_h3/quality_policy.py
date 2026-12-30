@@ -5,9 +5,11 @@
 
 from __future__ import annotations
 
+import json
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
-from numbers import Integral
+from numbers import Integral, Real
 from typing import Any
 
 from vllm_omni.diffusion.cache.cachedit import CacheDiTRequestSpec
@@ -19,6 +21,12 @@ MINIMAX_H3_HIGH_CACHE_KEY = "minimax_h3.high"
 MINIMAX_H3_FORCE_REFRESH_STEP_HINT_ARG = "force_refresh_step_hint"
 MINIMAX_H3_FORCE_REFRESH_STEP_POLICY_ARG = "force_refresh_step_policy"
 MINIMAX_H3_FORCE_REFRESH_POLICIES = ("once", "repeat")
+MINIMAX_H3_CACHE_CONFIG_ARG = "cache_dit_config"
+_MINIMAX_H3_CACHE_CONFIG_FIELDS = {
+    "max_warmup_steps": (int, 0),
+    "residual_diff_threshold": (float, 0.0),
+    "max_continuous_cached_steps": (int, 1),
+}
 
 
 def _high_quality_cache_config() -> DiffusionCacheConfig:
@@ -73,7 +81,45 @@ def _resolve_force_refresh(
     return hint, policy
 
 
-def _has_force_refresh_args(extra_args: Mapping[str, Any] | None) -> bool:
+def _resolve_cache_config_overrides(
+    extra_args: Mapping[str, Any] | None,
+    *,
+    num_inference_steps: int,
+) -> dict[str, int | float]:
+    """Validate the deliberately small H3 cache-search override surface."""
+
+    raw = (extra_args or {}).get(MINIMAX_H3_CACHE_CONFIG_ARG)
+    if raw is None:
+        return {}
+    if not isinstance(raw, Mapping):
+        raise OmniClientError("MiniMax H3 cache_dit_config must be an object")
+    unknown = set(raw) - set(_MINIMAX_H3_CACHE_CONFIG_FIELDS)
+    if unknown:
+        raise OmniClientError(f"MiniMax H3 cache_dit_config has unsupported fields: {sorted(unknown)}")
+
+    resolved: dict[str, int | float] = {}
+    for name, raw_value in raw.items():
+        value_type, minimum = _MINIMAX_H3_CACHE_CONFIG_FIELDS[name]
+        if isinstance(raw_value, bool) or not isinstance(raw_value, Real):
+            raise OmniClientError(f"MiniMax H3 cache_dit_config.{name} must be a number")
+        value = float(raw_value)
+        if not math.isfinite(value) or value < minimum:
+            raise OmniClientError(f"MiniMax H3 cache_dit_config.{name} must be finite and >= {minimum}")
+        if value_type is int:
+            if not isinstance(raw_value, Integral):
+                raise OmniClientError(f"MiniMax H3 cache_dit_config.{name} must be an integer")
+            resolved[name] = int(raw_value)
+        else:
+            if value == 0:
+                raise OmniClientError("MiniMax H3 cache_dit_config.residual_diff_threshold must be greater than 0")
+            resolved[name] = value
+    warmup = resolved.get("max_warmup_steps")
+    if warmup is not None and warmup > num_inference_steps:
+        raise OmniClientError("MiniMax H3 cache_dit_config.max_warmup_steps cannot exceed num_inference_steps")
+    return resolved
+
+
+def _has_cache_control_args(extra_args: Mapping[str, Any] | None) -> bool:
     if not extra_args:
         return False
     return any(
@@ -81,25 +127,30 @@ def _has_force_refresh_args(extra_args: Mapping[str, Any] | None) -> bool:
         for name in (
             MINIMAX_H3_FORCE_REFRESH_STEP_HINT_ARG,
             MINIMAX_H3_FORCE_REFRESH_STEP_POLICY_ARG,
+            MINIMAX_H3_CACHE_CONFIG_ARG,
         )
     )
 
 
-def _with_force_refresh(
+def _with_cache_controls(
     cache_config: DiffusionCacheConfig,
     force_refresh: tuple[int, str] | None,
+    overrides: Mapping[str, int | float],
 ) -> DiffusionCacheConfig:
-    if force_refresh is None:
+    if force_refresh is None and not overrides:
         return cache_config
-    hint, policy = force_refresh
-    return replace(
-        cache_config,
-        force_refresh_step_hint=hint,
-        force_refresh_step_policy=policy,
-    )
+    values = dict(overrides)
+    if force_refresh is not None:
+        hint, policy = force_refresh
+        values.update(force_refresh_step_hint=hint, force_refresh_step_policy=policy)
+    return replace(cache_config, **values)
 
 
-def _cache_installation_key(base_key: str, force_refresh: tuple[int, str] | None) -> str:
+def _cache_installation_key(
+    base_key: str,
+    force_refresh: tuple[int, str] | None,
+    overrides: Mapping[str, int | float],
+) -> str:
     """Make refresh-policy transitions explicit to the request runtime.
 
     Cache-DiT cannot clear an existing ``force_refresh_step_hint`` through its
@@ -109,10 +160,13 @@ def _cache_installation_key(base_key: str, force_refresh: tuple[int, str] | None
     with the same hint still only refresh the context.
     """
 
-    if force_refresh is None:
-        return base_key
-    hint, policy = force_refresh
-    return f"{base_key}:force_refresh={hint}:{policy}"
+    key = base_key
+    if force_refresh is not None:
+        hint, policy = force_refresh
+        key += f":force_refresh={hint}:{policy}"
+    if overrides:
+        key += ":config=" + json.dumps(overrides, sort_keys=True, separators=(",", ":"))
+    return key
 
 
 @dataclass(frozen=True)
@@ -153,18 +207,22 @@ class MiniMaxH3QualityPolicy:
             base_key = MINIMAX_H3_GENERIC_CACHE_KEY
             base_config = self._od_config.cache_config
         else:
-            if _has_force_refresh_args(extra_args):
-                raise OmniClientError("MiniMax H3 force-refresh arguments require an active Cache-DiT request target")
+            if _has_cache_control_args(extra_args):
+                raise OmniClientError("MiniMax H3 cache-control arguments require an active Cache-DiT request target")
             return MiniMaxH3QualityPlan(cache_dit=None)
 
         force_refresh = _resolve_force_refresh(
             extra_args,
             num_inference_steps=num_inference_steps,
         )
+        overrides = _resolve_cache_config_overrides(
+            extra_args,
+            num_inference_steps=num_inference_steps,
+        )
         return MiniMaxH3QualityPlan(
             cache_dit=CacheDiTRequestSpec(
-                installation_key=_cache_installation_key(base_key, force_refresh),
-                cache_config=_with_force_refresh(base_config, force_refresh),
+                installation_key=_cache_installation_key(base_key, force_refresh, overrides),
+                cache_config=_with_cache_controls(base_config, force_refresh, overrides),
                 num_inference_steps=num_inference_steps,
             ),
         )

@@ -119,6 +119,37 @@ def test_h3_force_refresh_policy_supports_repeat_and_does_not_mutate_generic_con
     assert restored.cache_dit.cache_config is config.cache_config
 
 
+def test_h3_cache_search_overrides_are_validated_and_request_scoped():
+    from vllm_omni.diffusion.models.minimax_h3.quality_policy import MiniMaxH3QualityPolicy
+
+    config = _quality_od_config()
+    plan = _resolve_quality(
+        MiniMaxH3QualityPolicy(config),
+        quality="high",
+        extra_args={
+            "cache_dit_config": {
+                "max_warmup_steps": 2,
+                "residual_diff_threshold": 0.08,
+                "max_continuous_cached_steps": 2,
+            }
+        },
+    )
+
+    assert plan.cache_dit is not None
+    assert plan.cache_dit.installation_key == (
+        'minimax_h3.high:config={"max_continuous_cached_steps":2,"max_warmup_steps":2,"residual_diff_threshold":0.08}'
+    )
+    assert plan.cache_dit.cache_config.max_warmup_steps == 2
+    assert plan.cache_dit.cache_config.residual_diff_threshold == pytest.approx(0.08)
+    assert plan.cache_dit.cache_config.max_continuous_cached_steps == 2
+    assert plan.cache_dit.cache_config.Fn_compute_blocks == 1
+
+    restored = _resolve_quality(MiniMaxH3QualityPolicy(config), quality="high")
+    assert restored.cache_dit is not None
+    assert restored.cache_dit.installation_key == "minimax_h3.high"
+    assert restored.cache_dit.cache_config.max_warmup_steps == 4
+
+
 @pytest.mark.parametrize(
     ("extra_args", "message"),
     [
@@ -127,6 +158,13 @@ def test_h3_force_refresh_policy_supports_repeat_and_does_not_mutate_generic_con
         ({"force_refresh_step_hint": 51}, "between 1"),
         ({"force_refresh_step_hint": 5, "force_refresh_step_policy": "always"}, "one of"),
         ({"force_refresh_step_policy": "repeat"}, "requires force_refresh_step_hint"),
+        ({"cache_dit_config": []}, "must be an object"),
+        ({"cache_dit_config": {"enable_taylorseer": True}}, "unsupported fields"),
+        ({"cache_dit_config": {"max_warmup_steps": 1.5}}, "must be an integer"),
+        ({"cache_dit_config": {"max_warmup_steps": 51}}, "cannot exceed"),
+        ({"cache_dit_config": {"residual_diff_threshold": 0}}, "greater than 0"),
+        ({"cache_dit_config": {"residual_diff_threshold": float("inf")}}, "finite"),
+        ({"cache_dit_config": {"max_continuous_cached_steps": 0}}, ">= 1"),
     ],
 )
 def test_h3_force_refresh_rejects_invalid_values(extra_args, message):

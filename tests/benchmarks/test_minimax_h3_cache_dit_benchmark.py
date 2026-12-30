@@ -149,6 +149,42 @@ def test_generate_never_retries_and_rejects_missing_steady_cache(monkeypatch, tm
     assert "0 < cached_steps < completed_steps" in no_hits["error"]
 
 
+def test_generate_serializes_request_scoped_extra_params(monkeypatch, tmp_path):
+    args = _args(tmp_path)
+    (tmp_path / "requests").mkdir()
+    (tmp_path / "videos").mkdir()
+    monkeypatch.setattr(benchmark, "_temperatures", lambda: [])
+    monkeypatch.setattr(
+        benchmark,
+        "_request_json",
+        Mock(
+            side_effect=[
+                {"id": "job"},
+                {"status": "completed", "metrics": {"cached_steps": 2, "completed_steps": 4}},
+            ]
+        ),
+    )
+    monkeypatch.setattr(
+        benchmark.urllib.request,
+        "urlopen",
+        Mock(
+            return_value=Mock(
+                __enter__=Mock(return_value=Mock(read=Mock(return_value=b"mp4"))),
+                __exit__=Mock(return_value=False),
+            )
+        ),
+    )
+    extra_params = {"cache_dit_config": {"residual_diff_threshold": 0.08, "max_warmup_steps": 2}}
+    record = benchmark._generate(args, "high", 0, 0, "steady", extra_params=extra_params)
+
+    assert record["status"] == "success"
+    assert record["request"]["extra_params"] == (
+        '{"cache_dit_config":{"max_warmup_steps":2,"residual_diff_threshold":0.08}}'
+    )
+    saved = json.loads((tmp_path / "requests" / record["label"]).with_suffix(".json").read_text())
+    assert saved["request"]["extra_params"] == record["request"]["extra_params"]
+
+
 def test_ffmpeg_quality_and_npu_temperature_parsers(monkeypatch):
     completed = subprocess.CompletedProcess(
         args=[],

@@ -301,6 +301,30 @@ workload. It separates cold/warmup requests from steady-state pairs, records
 cache hits and NPU temperatures, and gates each pair on decoded MP4 SSIM/PSNR.
 Generation requests are never retried.
 
+`benchmarks/diffusion/minimax_h3_cache_dit_search.py` searches only H3's
+request-scoped `residual_diff_threshold`, `max_warmup_steps`, and
+`max_continuous_cached_steps` controls on one fixed serving deployment:
+
+```bash
+python benchmarks/diffusion/minimax_h3_cache_dit_search.py \
+  --model /home/models/MiniMax-H3 \
+  --base-url http://127.0.0.1:9098 \
+  --output-dir /tmp/opencode/h3-cache-search \
+  --prompt 'A cinematic shot of a red paper boat floating down a quiet stream.' \
+  --width 1344 --height 768 --num-frames 121 --fps 24 \
+  --steps 50 --seed 2202 --repetitions 2 \
+  --thresholds 0.02,0.04,0.08 --warmup-steps 2,4 \
+  --max-continuous-cached-steps 1,2 \
+  --ffmpeg /home/ernest/h3/bin/ffmpeg
+```
+
+Each candidate gets fresh lossless references and alternating AB/BA pairs. The
+report retains every request, cache hit count, stage duration, quality result,
+and the exact `extra_params` payload. A candidate is eligible only when every
+steady pair has `0 < cached_steps < completed_steps` and passes the SSIM/PSNR
+gates. Recommendations apply only to the recorded workload and seed; they are
+not a joint cache/kernel/attention search or a general serving default.
+
 ---
 
 ## Troubleshooting

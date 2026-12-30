@@ -93,7 +93,15 @@ def _one_metric(metadata: dict[str, Any], key: str) -> Any:
     return values[0] if values else None
 
 
-def _generate(args: argparse.Namespace, quality: str, pair: int, repetition: int, phase: str) -> dict[str, Any]:
+def _generate(
+    args: argparse.Namespace,
+    quality: str,
+    pair: int,
+    repetition: int,
+    phase: str,
+    *,
+    extra_params: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     label = f"{phase}-pair{pair:03d}-{repetition:02d}-{quality}"
     fields = {
         "model": args.model,
@@ -108,6 +116,8 @@ def _generate(args: argparse.Namespace, quality: str, pair: int, repetition: int
         "generate_sound": str(args.generate_sound).lower(),
         "return_stage_metrics": "true",
     }
+    if extra_params:
+        fields["extra_params"] = json.dumps(extra_params, sort_keys=True, separators=(",", ":"))
     body, content_type = _multipart(fields)
     record: dict[str, Any] = {
         "label": label,
