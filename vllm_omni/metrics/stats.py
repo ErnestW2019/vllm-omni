@@ -937,9 +937,17 @@ class OrchestratorAggregator:
         if not diffusion_metrics:
             return
         execution = diffusion_metrics.get(EXECUTION_METRICS_KEY)
+        bucket = self.diffusion_metrics[req_id]
         if isinstance(execution, dict):
             self.diffusion_execution[str(req_id)][stage_id] = execution
-        bucket = self.diffusion_metrics[req_id]
+            diffusion = execution.get("diffusion")
+            if isinstance(diffusion, dict):
+                # Keep the full summary separate, but expose the two numeric
+                # observations needed by request-level cache benchmarks.
+                for key in ("completed_steps", "cached_steps"):
+                    value = diffusion.get(key)
+                    if isinstance(value, int) and not isinstance(value, bool):
+                        bucket[key] = value
         for key, value in diffusion_metrics.items():
             if isinstance(value, bool) or not isinstance(value, int | float):
                 continue

@@ -193,8 +193,12 @@ def test_request_event(monkeypatch, completed, status, reason):
     agg = OrchestratorAggregator(num_stages=1, log_stats=True, wall_start_ts=0.0, final_stage_id_for_e2e=0)
     rid = "abc123-0a1b2c3d"
     agg.stage_events[rid] = [SimpleNamespace(stage_id=0, replica_id=0, final_output_type="video", batch_size=1)]
-    execution_metrics = {"execution": {"diffusion": {"completed_steps": 50}, "runtime": {"world_size": 1}}}
+    execution_metrics = {
+        "execution": {"diffusion": {"completed_steps": 50, "cached_steps": 15}, "runtime": {"world_size": 1}}
+    }
     agg.accumulate_diffusion_metrics("diffusion", rid, SimpleNamespace(metrics=execution_metrics), stage_id=0)
+    assert agg.diffusion_metrics[rid]["completed_steps"] == 50
+    assert agg.diffusion_metrics[rid]["cached_steps"] == 15
     if completed:
         agg.e2e_done.add(rid)
 
@@ -205,7 +209,10 @@ def test_request_event(monkeypatch, completed, status, reason):
     assert (payload["request_id"], payload["engine_request_id"], payload["status"]) == ("abc123", rid, status)
     assert payload["failure_reason"] == reason
     [stage] = payload["stages"]
-    assert (stage["diffusion"], stage["runtime"]) == ({"completed_steps": 50}, {"world_size": 1})
+    assert (stage["diffusion"], stage["runtime"]) == (
+        {"completed_steps": 50, "cached_steps": 15},
+        {"world_size": 1},
+    )
 
 
 @pytest.mark.parametrize("disable", [True, False])
