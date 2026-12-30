@@ -299,7 +299,9 @@ For H3 serving measurements,
 `quality=lossless` and `quality=high` on one server with the same seed and
 workload. It separates cold/warmup requests from steady-state pairs, records
 cache hits and NPU temperatures, and gates each pair on decoded MP4 SSIM/PSNR.
-Generation requests are never retried.
+Start the server with `--enable-execution-summary` so responses contain the
+required `completed_steps` and `cached_steps` observations. Generation requests
+are never retried.
 
 `benchmarks/diffusion/minimax_h3_cache_dit_search.py` searches only H3's
 request-scoped `residual_diff_threshold`, `max_warmup_steps`, and
