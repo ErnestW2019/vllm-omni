@@ -32,6 +32,8 @@ class CacheDiTAdapterConfig:
     has_separate_cfg: bool = False
     cached_adapter_cls: type[CachedAdapter] | None = None
     check_forward_pattern: bool = True
+    # V1's in-place residual snapshot fix landed after cache-dit 1.5.12.
+    requires_inplace_residual_snapshot: bool = False
 
 
 @dataclass(frozen=True)

@@ -820,6 +820,8 @@ class MiniMaxH3DiTModel(nn.Module):
         # H3 is CFG-distilled and performs one transformer forward per step.
         has_separate_cfg=False,
         check_forward_pattern=False,
+        # Fused indexed modulation updates H3's residual streams in place.
+        requires_inplace_residual_snapshot=True,
     )
     _attention_strategy_inductor_options = {"emulate_precision_casts": True}
     _repeated_blocks = ["MiniMaxH3DiTBlock"]

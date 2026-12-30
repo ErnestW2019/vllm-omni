@@ -493,6 +493,41 @@ def test_wan22_custom_enabler_low_noise_expert_only(mock_cache_dit, mock_block_a
     assert mock_backend_cache_dit.refresh_context.call_args.kwargs["num_inference_steps"] == 30
 
 
+def test_h3_requires_cache_dit_with_inplace_residual_snapshots():
+    transformer = Mock(
+        _cache_dit_adapter_config=CacheDiTAdapterConfig(
+            block_forward_patterns={"blocks": ForwardPattern.Pattern_3},
+            requires_inplace_residual_snapshot=True,
+        )
+    )
+    pipeline = Mock(transformer=transformer)
+
+    with (
+        patch.object(cd_backend.backend.cache_dit, "__version__", "1.5.12"),
+        pytest.raises(RuntimeError, match="vipshop/cache-dit#1609"),
+        patch.object(cd_backend.backend.cache_dit, "enable_cache") as enable,
+    ):
+        cd_backend.enable_cache_for_dit(pipeline, SAMPLE_CACHE_CONFIG)
+    enable.assert_not_called()
+
+
+@pytest.mark.parametrize("version", ["1.5.13", "1.6.0"])
+def test_h3_accepts_cache_dit_with_inplace_residual_snapshots(version):
+    transformer = Mock(
+        _cache_dit_adapter_config=CacheDiTAdapterConfig(
+            block_forward_patterns={"blocks": ForwardPattern.Pattern_3},
+            requires_inplace_residual_snapshot=True,
+        )
+    )
+    pipeline = Mock(transformer=transformer)
+    with (
+        patch.object(cd_backend.backend.cache_dit, "__version__", version),
+        patch.object(cd_backend.backend.cache_dit, "enable_cache") as enable,
+    ):
+        cd_backend.enable_cache_for_dit(pipeline, SAMPLE_CACHE_CONFIG)
+    enable.assert_called_once()
+
+
 def test_wan22_custom_enabler_without_any_transformer_raises():
     pipeline = SimpleNamespace(transformer=None, transformer_2=None)
 

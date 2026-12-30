@@ -28,7 +28,32 @@ if TYPE_CHECKING:
 
 logger = init_logger(__name__)
 
+_INPLACE_RESIDUAL_SNAPSHOT_VERSION = (1, 5, 13)
+
 RefreshCacheContextFunc: TypeAlias = Callable[[Any, int, bool], None]
+
+
+def _cache_dit_version() -> tuple[int, ...]:
+    try:
+        return tuple(int(part) for part in cache_dit.__version__.split(".")[:3])
+    except (AttributeError, ValueError) as exc:
+        raise RuntimeError("Cannot determine the installed cache-dit version") from exc
+
+
+def _check_inplace_residual_snapshot_support(transformer: nn.Module) -> None:
+    """Do not let aliased in-place blocks silently corrupt V1 residuals."""
+    config = getattr(transformer, "_cache_dit_adapter_config", None)
+    if getattr(config, "requires_inplace_residual_snapshot", False) is not True:
+        return
+    if _cache_dit_version() >= _INPLACE_RESIDUAL_SNAPSHOT_VERSION:
+        return
+    required = ".".join(str(part) for part in _INPLACE_RESIDUAL_SNAPSHOT_VERSION)
+    raise RuntimeError(
+        f"{type(transformer).__name__} updates residual streams in place and requires "
+        f"cache-dit>={required} (vipshop/cache-dit#1609). Installed cache-dit "
+        f"{getattr(cache_dit, '__version__', 'unknown')} can corrupt cached residuals; "
+        "upgrade cache-dit or disable Cache-DiT."
+    )
 
 
 def is_cached(target: Any) -> bool:
@@ -336,6 +361,7 @@ def enable_cache_for_dit(
     )
 
     transformer = get_pipeline_transformer(pipeline)
+    _check_inplace_residual_snapshot_support(transformer)
     if block_adapter is not None:
         block_adapter.has_separate_cfg = resolve_has_separate_cfg(block_adapter.has_separate_cfg)
     elif not resolve_has_separate_cfg(True):

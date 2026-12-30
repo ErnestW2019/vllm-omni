@@ -38,6 +38,7 @@ def test_transformer_declares_cache_sp_layerwise_offload_and_hsdp():
     assert MiniMaxH3DiTModel._layerwise_offload_blocks_attrs == ["blocks"]
     assert MiniMaxH3DiTModel._cache_dit_adapter_config.block_forward_patterns["blocks"] == ForwardPattern.Pattern_3
     assert not MiniMaxH3DiTModel._cache_dit_adapter_config.has_separate_cfg
+    assert MiniMaxH3DiTModel._cache_dit_adapter_config.requires_inplace_residual_snapshot
     assert set(MiniMaxH3DiTModel._sp_plan) == {
         "sp_prepare",
         "local_sp_prepare",

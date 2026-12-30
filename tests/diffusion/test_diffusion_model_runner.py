@@ -428,6 +428,36 @@ def test_request_forward_attaches_counted_denoise_steps(enabled, requested_steps
 
 @pytest.mark.core_model
 @pytest.mark.cpu
+@pytest.mark.parametrize("request_cache_enabled", [False, True])
+def test_request_scoped_cache_dit_reports_cached_steps(monkeypatch, request_cache_enabled):
+    """A request-installed cache must report hits without a startup cache backend."""
+    runner = _make_runner(cache_backend=None, cache_backend_name="none")
+    runner.od_config.enable_execution_summary = True
+    runner.pipeline = _ProgressBarPipeline()
+    runner.pipeline.adopt_cache_dit_backend = lambda backend: None
+    runner.pipeline.is_cache_dit_enabled = lambda: request_cache_enabled
+    request = _make_request()
+    cached_steps = Mock(return_value=2)
+    monkeypatch.setattr(model_runner_module, "set_forward_context", lambda **kwargs: real_set_forward_context())
+    monkeypatch.setattr(model_runner_module, "cached_step_count", cached_steps)
+
+    result = runner._execute_request_list(
+        [request],
+        od_config=runner.od_config,
+        allow_single_output=True,
+        require_request_batch_support=False,
+        record_name="test_request_cache_steps",
+        record_output_peak_memory=False,
+    )
+
+    output = result.get_request_output(request.request_id).result
+    assert output.num_completed_steps == 3
+    assert output.num_cached_steps == (2 if request_cache_enabled else None)
+    assert cached_steps.call_count == int(request_cache_enabled)
+
+
+@pytest.mark.core_model
+@pytest.mark.cpu
 @pytest.mark.parametrize("stepwise", [False, True])
 @pytest.mark.parametrize("cache_enabled", [False, True])
 def test_execution_summary_counts_prompt_cache_calls_per_request(stepwise, cache_enabled, monkeypatch):

@@ -1262,9 +1262,14 @@ class DiffusionModelRunner(DiffusionStagePayloadMixin):
                             [req.request_id for req in reqs],
                         )
                         outputs = [DiffusionOutput(aborted=True, abort_message=str(exc)) for _ in reqs]
+                runner_cache_dit_enabled = self.cache_backend is not None and self.cache_backend.is_enabled()
                 if denoise_steps is not None:
                     completed = denoise_steps[0]
-                    cached = cached_step_count(self.pipeline) if od_config.cache_backend == "cache_dit" else None
+                    cached = (
+                        cached_step_count(self.pipeline)
+                        if runner_cache_dit_enabled or is_request_scoped_cache_dit_enabled(self.pipeline)
+                        else None
+                    )
                     if len(reqs) > 1 and prompt_cache_stats is not None and any(prompt_cache_stats.values()):
                         prompt_cache_stats = None
                     runtime = self._request_execution_runtime(attention_schedule_trace, prompt_cache_stats)
@@ -1288,11 +1293,8 @@ class DiffusionModelRunner(DiffusionStagePayloadMixin):
             if is_primary and prompt_embed_cache is not None:
                 logger.debug("prompt-embed cache: %s", prompt_embed_cache.stats())
 
-            runner_cache_dit_enabled = self.cache_backend is not None and self.cache_backend.is_enabled()
-            if (
-                od_config.cache_backend == "cache_dit"
-                and od_config.enable_cache_dit_summary
-                and (runner_cache_dit_enabled or is_request_scoped_cache_dit_enabled(self.pipeline))
+            if getattr(od_config, "enable_cache_dit_summary", False) and (
+                runner_cache_dit_enabled or is_request_scoped_cache_dit_enabled(self.pipeline)
             ):
                 cache_summary(self.pipeline, details=True)
 

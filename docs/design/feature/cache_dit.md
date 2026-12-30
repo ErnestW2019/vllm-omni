@@ -287,6 +287,20 @@ images = omni.generate(
 2. Performance improvement (should be around 1.5x-2x faster)
 3. Image quality (compare with `cache_backend=None`)
 
+MiniMax H3's fused indexed modulation updates Cache-DiT V1 Pattern-3 residual
+streams in place. It therefore requires `cache-dit>=1.5.13`, which includes
+[vipshop/cache-dit#1609](https://github.com/vipshop/cache-dit/pull/1609).
+Older releases are rejected when H3 caching is enabled rather than silently
+reusing corrupted residuals. The guard and upstream fix cover Cache-DiT V1;
+they do not change V2 or other cache backends.
+
+For H3 serving measurements,
+`benchmarks/diffusion/minimax_h3_cache_dit_benchmark.py` alternates
+`quality=lossless` and `quality=high` on one server with the same seed and
+workload. It separates cold/warmup requests from steady-state pairs, records
+cache hits and NPU temperatures, and gates each pair on decoded MP4 SSIM/PSNR.
+Generation requests are never retried.
+
 ---
 
 ## Troubleshooting
