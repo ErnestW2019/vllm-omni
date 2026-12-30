@@ -4,10 +4,10 @@
 
 Regression coverage for the eager ``mindiesd`` import in
 ``NPUOmniPlatform.get_diffusion_attn_backend_cls``: the import must run only
-for backends that reach mindiesd kernels (FLASH_ATTN, and RAINFUSION_ATTN via
-its dense FlashAttention fallback), so that a broken optional mindiesd
-install cannot block backends that never use it (e.g. TORCH_SDPA), and 310P
-must default to TORCH_SDPA even when ``mindiesd`` is installed.
+for backends that reach mindiesd kernels (FLASH_ATTN, SOL_ATTN, and
+RAINFUSION_ATTN via its dense FlashAttention fallback), so that a broken
+optional mindiesd install cannot block backends that never use it (e.g.
+TORCH_SDPA), and 310P must default to TORCH_SDPA even when ``mindiesd`` is installed.
 
 The platform module is loaded from source with fake vllm/vllm-ascend
 dependencies, so the tests run on CPU without NPU or mindiesd installed.
@@ -33,6 +33,7 @@ _BACKEND_NAMES = (
     "FLASH_ATTN_3_HUB",
     "TORCH_SDPA",
     "RAINFUSION_ATTN",
+    "SOL_ATTN",
 )
 
 
@@ -169,6 +170,7 @@ def mindiesd_tracker(monkeypatch: pytest.MonkeyPatch):
         ("FLASH_ATTN_HUB", True),
         ("FLASH_ATTN_3_HUB", True),
         ("RAINFUSION_ATTN", True),
+        ("SOL_ATTN", True),
         # Backends that never reach mindiesd must not trigger the import.
         ("TORCH_SDPA", False),
     ],

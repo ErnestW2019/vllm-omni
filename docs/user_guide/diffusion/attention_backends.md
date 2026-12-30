@@ -45,6 +45,7 @@ For the internal selector, registry, and platform contract, see
 | `FASTVIDEO_VSA` | Block sparse | Variable sparse attention for FastWan2.2-TI2V-5B and FastH3 on CUDA, and for FastH3 V2 and Omni on Ascend NPU | [FastVideo VSA](attention_backends/fastvideo_vsa.md), [FastH3 on Ascend](attention_backends/fastvideo_vsa.md#fasth3-on-ascend) |
 | `VDNH3_ATTN` | Hybrid window | Frame-window softmax of VDN-H3 hybrid attention; the model adds the linear branch. CUDA uses FlashAttention; Ascend NPU uses `npu_fusion_attention` | [VDN-H3 Hybrid Attention](attention_backends/vdnh3_attn.md) |
 | `SLA_ATTN` | Sparse + linear | MindIE-SD BF16/FP8 sparse branch and a learned linear correction on MiniMax-H3, Ascend NPU | [MiniMax-H3 SLA](attention_backends/sla_attn.md) |
+| `SOL_ATTN` | Exact + approximate | MindIE-SD single-launch Sol-Attn for MiniMax-H3 DiT on Ascend NPU | [MiniMax-H3 Sol-Attn](attention_backends/sol_attn.md) |
 
 ## Configuration
 

@@ -2843,6 +2843,24 @@ class BlockSparseSpec:
 
 
 @dataclass
+class SolAttnSpec:
+    """MindIE-SD Sol-Attn controls for MiniMax-H3 DiT attention."""
+
+    tau: float = 1.0
+    sink_tokens: int = 0
+    sink_start: int | None = None
+
+    def __post_init__(self) -> None:
+        if isinstance(self.tau, bool) or not isinstance(self.tau, (int, float)) or not math.isfinite(self.tau):
+            raise ValueError("sol_attn.tau must be a finite number")
+        if self.tau <= 0:
+            raise ValueError("sol_attn.tau must be positive")
+        for name, value in (("sink_tokens", self.sink_tokens), ("sink_start", self.sink_start)):
+            if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value < 0):
+                raise ValueError(f"sol_attn.{name} must be a non-negative integer")
+
+
+@dataclass
 class AttentionSpec:
     """Specifies a backend and its typed backend-specific config for one attention role."""
 
@@ -2855,6 +2873,7 @@ class AttentionSpec:
     sparge: SpargeAttnSpec | None = None
     block_sparse: BlockSparseSpec | None = None
     sla: SLASpec | None = None
+    sol_attn: SolAttnSpec | None = None
     skip_calibration: dict | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
@@ -2872,6 +2891,11 @@ class AttentionSpec:
             self.sla = self.sla or SLASpec()
         elif self.sla is not None:
             raise ValueError("sla options require the SLA_ATTN backend.")
+        self.sol_attn = self._coerce(self.sol_attn, SolAttnSpec, "sol_attn")
+        if self.backend.upper() == "SOL_ATTN":
+            self.sol_attn = self.sol_attn or SolAttnSpec()
+        elif self.sol_attn is not None:
+            raise ValueError("sol_attn options require the SOL_ATTN backend.")
         if self.skip_softmax is not None and self.backend.upper() != "TRTLLM_ATTN":
             raise ValueError(
                 f"skip_softmax is only supported by the TRTLLM_ATTN backend, but backend={self.backend!r}. "
@@ -2953,6 +2977,8 @@ class AttentionSpec:
         kw: dict[str, Any] = {}
         if self.sla is not None:
             kw["sla"] = asdict(self.sla)
+        if self.sol_attn is not None:
+            kw["sol_attn"] = asdict(self.sol_attn)
         if self.backend.upper() == "FASTVIDEO_VSA" and self.fastvideo_vsa_provider != "auto":
             kw["provider"] = self.fastvideo_vsa_provider
         if self.fastvideo_vsa_precision != "bf16":

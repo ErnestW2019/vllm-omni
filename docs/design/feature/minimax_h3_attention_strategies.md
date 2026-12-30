@@ -120,3 +120,19 @@ groups of seven heads. Chunk 0 sends groups 0–3 and chunk 1 sends groups
 exchange, which sends groups 0–1 to rank 0, 2–3 to rank 1, and so on.
 With eight ranks and two chunks, 56 heads cannot be split into 16 equal
 groups, so Eagle keeps its ungrouped output.
+
+## Native Sol-Attn on Ascend
+
+`SOL_ATTN` is a separate opt-in backend for the primary H3 DiT, not a
+RainFusion or attention-strategy preset. It accepts one mask-free square BF16
+BSND request with head dimension 128 and delegates dynamic exact/approximate
+routing, the value-sum correction, and joint online-softmax normalization to
+MindIE-SD's single `sol_attn` launch. The token refiner stays dense. Typed
+`sol_attn` options control `tau` and the optional contiguous exact sink range.
+Packed suffix padding is sliced and restored; masks, compact reference KV and
+sharded query ranges are rejected.
+
+The CPU provider-double contract is in
+`tests/diffusion/attention/test_sol_attn.py`. Native operator and end-to-end
+quality/performance results must be recorded separately for the actual Ascend
+workload; no CUDA backend evidence applies to this path.

@@ -459,11 +459,12 @@ class NPUOmniPlatform(OmniPlatform, NPUPlatform):
                 )
                 backend_upper = "FLASH_ATTN"
 
-            if backend_upper in ("FLASH_ATTN", "RAINFUSION_ATTN", "VDNH3_ATTN") and find_spec("mindiesd"):
+            mindiesd_backends = ("FLASH_ATTN", "RAINFUSION_ATTN", "SOL_ATTN", "VDNH3_ATTN")
+            if backend_upper in mindiesd_backends and find_spec("mindiesd"):
                 # Eager-import mindiesd only for backends that actually reach
-                # mindiesd kernels: FLASH_ATTN directly, and RAINFUSION_ATTN
-                # via its dense FlashAttention fallback (used before
-                # start_step and on any layer without a sparsifiable video
+                # mindiesd kernels: FLASH_ATTN and SOL_ATTN directly, and
+                # RAINFUSION_ATTN via its dense FlashAttention fallback (used
+                # before start_step and on any layer without a sparsifiable video
                 # segment). Other backends (e.g. TORCH_SDPA) never touch
                 # mindiesd, so a broken optional install must not block them.
                 # CANN snapshots the custom-op registry at the first
