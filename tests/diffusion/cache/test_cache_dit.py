@@ -578,16 +578,12 @@ def test_h3_residual_snapshot_backport_protects_fn_and_mn_inputs():
             requires_inplace_residual_snapshot=True,
         )
     )
-    raw_block = torch.nn.Linear(2, 2)
     wrapper = _FakePattern3Wrapper()
-    # Raw block stacks still hold original blocks; wrappers live in unified_blocks.
-    block_adapter = SimpleNamespace(
-        blocks=[[torch.nn.ModuleList([raw_block])]],
-        _vllm_omni_unified_blocks=[{"blocks": torch.nn.ModuleList([wrapper])}],
-    )
+    # Wrappers live in unified_blocks, not in the raw block stacks.
+    unified_blocks = [{"blocks": torch.nn.ModuleList([wrapper])}]
 
     with patch.object(cd_backend.backend.cache_dit, "__version__", "1.5.12"):
-        cd_backend.backend._install_inplace_residual_snapshots(transformer, block_adapter)
+        cd_backend.backend._install_inplace_residual_snapshots(transformer, unified_blocks)
 
     # Fn: caller's pre-Fn reference must survive so forward's residual is non-zero.
     pre_fn = torch.zeros(2)
@@ -606,7 +602,7 @@ def test_h3_residual_snapshot_backport_protects_fn_and_mn_inputs():
     fn_method = wrapper.call_Fn_blocks
     mn_method = wrapper.call_Mn_blocks
     with patch.object(cd_backend.backend.cache_dit, "__version__", "1.5.12"):
-        cd_backend.backend._install_inplace_residual_snapshots(transformer, block_adapter)
+        cd_backend.backend._install_inplace_residual_snapshots(transformer, unified_blocks)
     assert wrapper._vllm_omni_inplace_residual_snapshots is True
     assert wrapper.call_Fn_blocks is fn_method
     assert wrapper.call_Mn_blocks is mn_method
@@ -621,19 +617,19 @@ def test_h3_enable_cache_captures_custom_adapter_wrappers():
     )
     pipeline = Mock(transformer=transformer)
     wrapper = _FakePattern3Wrapper()
-    block_adapter = SimpleNamespace(
-        has_separate_cfg=False,
-        _vllm_omni_unified_blocks=None,
-    )
+    block_adapter = SimpleNamespace(has_separate_cfg=False)
+    # BlockAdapter.normalize() inside real cachify() hands collect_unified_blocks a new object.
+    normalized_adapter = SimpleNamespace(has_separate_cfg=False)
 
     class FakeH3Adapter:
         @classmethod
         def collect_unified_blocks(cls, block_adapter, contexts_kwargs):
+            assert block_adapter is normalized_adapter
             return [{"blocks": torch.nn.ModuleList([wrapper])}]
 
         @classmethod
         def apply(cls, target, cache_config=None, calibrator_config=None):
-            return cls.collect_unified_blocks(block_adapter, [{"cache_config": cache_config}])
+            return cls.collect_unified_blocks(normalized_adapter, [{"cache_config": cache_config}])
 
     with (
         patch.object(cd_backend.backend.cache_dit, "__version__", "1.5.12"),

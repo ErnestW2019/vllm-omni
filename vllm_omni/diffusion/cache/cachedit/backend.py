@@ -58,7 +58,9 @@ def _call_mn_blocks_with_snapshot(wrapper: Any, hidden_states: Any, *args: Any, 
     return hidden_states, new_encoder_hidden_states, hidden_states_residual
 
 
-def _snapshot_capture_adapter_cls(adapter_cls: type[CachedAdapter]) -> type[CachedAdapter]:
+def _snapshot_capture_adapter_cls(
+    adapter_cls: type[CachedAdapter], captured: list[list[dict[str, nn.ModuleList]]]
+) -> type[CachedAdapter]:
     """Wrap a CachedAdapter class so its V1 wrapper instances stay reachable after apply()."""
 
     class _SnapshotCaptureAdapter(adapter_cls):
@@ -67,7 +69,7 @@ def _snapshot_capture_adapter_cls(adapter_cls: type[CachedAdapter]) -> type[Cach
             cls, block_adapter: BlockAdapter, contexts_kwargs: list[dict[str, Any]]
         ) -> list[dict[str, nn.ModuleList]]:
             unified_blocks = super().collect_unified_blocks(block_adapter, contexts_kwargs)
-            block_adapter._vllm_omni_unified_blocks = unified_blocks
+            captured.append(unified_blocks)
             return unified_blocks
 
     return _SnapshotCaptureAdapter
@@ -81,7 +83,9 @@ def _needs_local_residual_snapshots(transformer: nn.Module) -> bool:
     )
 
 
-def _install_inplace_residual_snapshots(transformer: nn.Module, block_adapter: BlockAdapter | None) -> None:
+def _install_inplace_residual_snapshots(
+    transformer: nn.Module, unified_blocks: list[dict[str, nn.ModuleList]] | None
+) -> None:
     """Backport vipshop/cache-dit#1609 to the declared V1 Pattern_3 wrappers.
 
     Cache-DiT 1.5.12 aliases the Fn/Mn input before calling the blocks. H3 blocks
@@ -95,8 +99,7 @@ def _install_inplace_residual_snapshots(transformer: nn.Module, block_adapter: B
         return
     if _cache_dit_version() >= _INPLACE_RESIDUAL_SNAPSHOT_VERSION:
         return
-    unified_blocks = None if block_adapter is None else getattr(block_adapter, "_vllm_omni_unified_blocks", None)
-    if unified_blocks is None or any(
+    if not unified_blocks or any(
         pattern != ForwardPattern.Pattern_3 for pattern in config.block_forward_patterns.values()
     ):
         raise RuntimeError(
@@ -440,9 +443,10 @@ def enable_cache_for_dit(
         # explicit enable_separate_cfg on the cache config takes precedence over the adapter's value.
         db_cache_config.enable_separate_cfg = False
     cache_target = transformer if block_adapter is None else block_adapter
+    captured_unified_blocks: list[list[dict[str, nn.ModuleList]]] = []
     if adapter_cls is not None:
         if _needs_local_residual_snapshots(transformer):
-            adapter_cls = _snapshot_capture_adapter_cls(adapter_cls)
+            adapter_cls = _snapshot_capture_adapter_cls(adapter_cls, captured_unified_blocks)
         adapter_cls.apply(
             cache_target,
             cache_config=db_cache_config,
@@ -470,7 +474,7 @@ def enable_cache_for_dit(
             calibrator_config=calibrator_config,
         )
 
-    _install_inplace_residual_snapshots(transformer, block_adapter)
+    _install_inplace_residual_snapshots(transformer, captured_unified_blocks[-1] if captured_unified_blocks else None)
     _set_cfg_parallel_cache_isolation(transformer, _cfg_parallel_world_size())
     return _build_cache_context_refresh(cache_config, get_pipeline_transformer)
 
