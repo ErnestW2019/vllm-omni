@@ -493,7 +493,7 @@ def test_wan22_custom_enabler_low_noise_expert_only(mock_cache_dit, mock_block_a
     assert mock_backend_cache_dit.refresh_context.call_args.kwargs["num_inference_steps"] == 30
 
 
-def test_h3_requires_cache_dit_with_inplace_residual_snapshots():
+def test_h3_installs_inplace_residual_snapshots_with_cache_dit_1_5_12():
     transformer = Mock(
         _cache_dit_adapter_config=CacheDiTAdapterConfig(
             block_forward_patterns={"blocks": ForwardPattern.Pattern_3},
@@ -504,11 +504,12 @@ def test_h3_requires_cache_dit_with_inplace_residual_snapshots():
 
     with (
         patch.object(cd_backend.backend.cache_dit, "__version__", "1.5.12"),
-        pytest.raises(RuntimeError, match="vipshop/cache-dit#1609"),
         patch.object(cd_backend.backend.cache_dit, "enable_cache") as enable,
+        patch.object(cd_backend.backend, "_install_inplace_residual_snapshots") as install,
     ):
         cd_backend.enable_cache_for_dit(pipeline, SAMPLE_CACHE_CONFIG)
-    enable.assert_not_called()
+    enable.assert_called_once()
+    install.assert_called_once()
 
 
 @pytest.mark.parametrize("version", ["1.5.13", "1.6.0"])
@@ -526,6 +527,43 @@ def test_h3_accepts_cache_dit_with_inplace_residual_snapshots(version):
     ):
         cd_backend.enable_cache_for_dit(pipeline, SAMPLE_CACHE_CONFIG)
     enable.assert_called_once()
+
+
+def test_h3_residual_snapshot_backport_protects_fn_and_mn_inputs():
+    class InplaceWrapper(torch.nn.Module):
+        @staticmethod
+        def _inplace_add(hidden_states):
+            hidden_states.add_(1)
+            return hidden_states, None
+
+        def call_Fn_blocks(self, hidden_states, *args, **kwargs):
+            return self._inplace_add(hidden_states)
+
+        def call_Mn_blocks(self, hidden_states, *args, **kwargs):
+            return self._inplace_add(hidden_states)
+
+    transformer = Mock(
+        _cache_dit_adapter_config=CacheDiTAdapterConfig(
+            block_forward_patterns={"blocks": ForwardPattern.Pattern_3},
+            requires_inplace_residual_snapshot=True,
+        )
+    )
+    wrapper = InplaceWrapper()
+    block_adapter = SimpleNamespace(blocks=[[torch.nn.ModuleList([wrapper])]])
+
+    with patch.object(cd_backend.backend.cache_dit, "__version__", "1.5.12"):
+        cd_backend.backend._install_inplace_residual_snapshots(transformer, block_adapter)
+
+    for method_name in ("call_Fn_blocks", "call_Mn_blocks"):
+        original = torch.zeros(2)
+        output, _ = getattr(wrapper, method_name)(original)
+        assert torch.equal(original, torch.zeros(2))
+        assert torch.equal(output, torch.ones(2))
+
+    # Refresh/re-enable must not stack another clone around either method.
+    with patch.object(cd_backend.backend.cache_dit, "__version__", "1.5.12"):
+        cd_backend.backend._install_inplace_residual_snapshots(transformer, block_adapter)
+    assert wrapper._vllm_omni_inplace_residual_snapshots is True
 
 
 def test_wan22_custom_enabler_without_any_transformer_raises():

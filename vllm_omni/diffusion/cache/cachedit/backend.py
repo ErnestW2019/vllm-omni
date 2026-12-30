@@ -7,12 +7,13 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from operator import attrgetter
 from typing import TYPE_CHECKING, Any, TypeAlias, cast
 
 import cache_dit
 import torch.nn as nn
-from cache_dit import BlockAdapter, DBCacheConfig
+from cache_dit import BlockAdapter, DBCacheConfig, ForwardPattern
 from cache_dit.caching.cache_adapters.cache_adapter import CachedAdapter
 from vllm.logger import init_logger
 
@@ -40,20 +41,55 @@ def _cache_dit_version() -> tuple[int, ...]:
         raise RuntimeError("Cannot determine the installed cache-dit version") from exc
 
 
-def _check_inplace_residual_snapshot_support(transformer: nn.Module) -> None:
-    """Do not let aliased in-place blocks silently corrupt V1 residuals."""
+def _call_blocks_with_input_snapshot(call: Callable[..., Any], hidden_states: Any, *args: Any, **kwargs: Any) -> Any:
+    """Run one V1 block range without letting in-place blocks mutate its saved input."""
+    return call(hidden_states.clone(), *args, **kwargs)
+
+
+def _install_inplace_residual_snapshots(transformer: nn.Module, block_adapter: BlockAdapter | None) -> None:
+    """Backport vipshop/cache-dit#1609 to the declared V1 Pattern_3 wrappers.
+
+    Cache-DiT 1.5.12 aliases the Fn/Mn input before calling the blocks. H3 blocks
+    update that tensor in place, so the saved input changes with the output and
+    the computed residual is wrong. Cloning the argument to each range preserves
+    the original input on the caller's stack. Patch only H3's wrapper instances,
+    not Cache-DiT's process-wide classes or other models.
+    """
     config = getattr(transformer, "_cache_dit_adapter_config", None)
     if getattr(config, "requires_inplace_residual_snapshot", False) is not True:
         return
     if _cache_dit_version() >= _INPLACE_RESIDUAL_SNAPSHOT_VERSION:
         return
-    required = ".".join(str(part) for part in _INPLACE_RESIDUAL_SNAPSHOT_VERSION)
-    raise RuntimeError(
-        f"{type(transformer).__name__} updates residual streams in place and requires "
-        f"cache-dit>={required} (vipshop/cache-dit#1609). Installed cache-dit "
-        f"{getattr(cache_dit, '__version__', 'unknown')} can corrupt cached residuals; "
-        "upgrade cache-dit or disable Cache-DiT."
-    )
+    if block_adapter is None or any(
+        pattern != ForwardPattern.Pattern_3 for pattern in config.block_forward_patterns.values()
+    ):
+        raise RuntimeError(
+            f"{type(transformer).__name__} needs the vLLM-Omni in-place residual snapshot "
+            "compatibility path with cache-dit 1.5.12, available only for declared V1 Pattern_3 adapters."
+        )
+
+    found = 0
+    patched = 0
+    for block_stacks in block_adapter.blocks:
+        for stack in block_stacks:
+            for wrapper in stack:
+                found += 1
+                if getattr(wrapper, "_vllm_omni_inplace_residual_snapshots", False):
+                    continue
+                for method_name in ("call_Fn_blocks", "call_Mn_blocks"):
+                    method = getattr(wrapper, method_name, None)
+                    if not callable(method):
+                        raise RuntimeError(
+                            f"Cache-DiT wrapper {type(wrapper).__name__} has no callable {method_name}; "
+                            "cannot install the H3 residual snapshot compatibility path."
+                        )
+                    setattr(wrapper, method_name, partial(_call_blocks_with_input_snapshot, method))
+                wrapper._vllm_omni_inplace_residual_snapshots = True
+                patched += 1
+    if found == 0:
+        raise RuntimeError(f"No Cache-DiT V1 wrappers found for {type(transformer).__name__} residual snapshots")
+    if patched:
+        logger.info("Installed H3 in-place residual snapshots on %d Cache-DiT V1 wrapper(s)", patched)
 
 
 def is_cached(target: Any) -> bool:
@@ -361,7 +397,6 @@ def enable_cache_for_dit(
     )
 
     transformer = get_pipeline_transformer(pipeline)
-    _check_inplace_residual_snapshot_support(transformer)
     if block_adapter is not None:
         block_adapter.has_separate_cfg = resolve_has_separate_cfg(block_adapter.has_separate_cfg)
     elif not resolve_has_separate_cfg(True):
@@ -397,6 +432,7 @@ def enable_cache_for_dit(
             calibrator_config=calibrator_config,
         )
 
+    _install_inplace_residual_snapshots(transformer, block_adapter)
     _set_cfg_parallel_cache_isolation(transformer, _cfg_parallel_world_size())
     return _build_cache_context_refresh(cache_config, get_pipeline_transformer)
 
