@@ -311,6 +311,7 @@ python benchmarks/diffusion/minimax_h3_cache_dit_search.py \
   --base-url http://127.0.0.1:9098 \
   --output-dir /tmp/opencode/h3-cache-search \
   --prompt 'A cinematic shot of a red paper boat floating down a quiet stream.' \
+  --aspect-ratio 16:9 \
   --width 1344 --height 768 --num-frames 121 --fps 24 \
   --steps 50 --seed 2202 --repetitions 2 \
   --thresholds 0.02,0.04,0.08 --warmup-steps 2,4 \

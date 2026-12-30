@@ -21,6 +21,7 @@ def _args(output_dir: Path) -> SimpleNamespace:
         model="MiniMax-H3",
         output_dir=output_dir,
         prompt="test",
+        aspect_ratio="16:9",
         width=64,
         height=64,
         num_frames=9,
@@ -178,6 +179,7 @@ def test_generate_serializes_request_scoped_extra_params(monkeypatch, tmp_path):
     record = benchmark._generate(args, "high", 0, 0, "steady", extra_params=extra_params)
 
     assert record["status"] == "success"
+    assert record["request"]["aspect_ratio"] == "16:9"
     assert record["request"]["extra_params"] == (
         '{"cache_dit_config":{"max_warmup_steps":2,"residual_diff_threshold":0.08}}'
     )

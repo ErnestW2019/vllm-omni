@@ -218,6 +218,7 @@ def main() -> int:
     parser.add_argument("--model", required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--prompt", default="A cinematic shot of a red paper boat floating down a quiet stream.")
+    parser.add_argument("--aspect-ratio", default="16:9")
     parser.add_argument("--width", type=int, default=1344)
     parser.add_argument("--height", type=int, default=768)
     parser.add_argument("--num-frames", type=int, default=121)

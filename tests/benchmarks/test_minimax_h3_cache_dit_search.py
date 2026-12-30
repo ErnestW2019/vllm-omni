@@ -19,6 +19,7 @@ def _args(output_dir: Path) -> Namespace:
         model="MiniMax-H3",
         output_dir=output_dir,
         prompt="test",
+        aspect_ratio="16:9",
         width=64,
         height=64,
         num_frames=9,
