@@ -288,11 +288,11 @@ images = omni.generate(
 3. Image quality (compare with `cache_backend=None`)
 
 MiniMax H3's fused indexed modulation updates Cache-DiT V1 Pattern-3 residual
-streams in place. It therefore requires `cache-dit>=1.5.13`, which includes
-[vipshop/cache-dit#1609](https://github.com/vipshop/cache-dit/pull/1609).
-Older releases are rejected when H3 caching is enabled rather than silently
-reusing corrupted residuals. The guard and upstream fix cover Cache-DiT V1;
-they do not change V2 or other cache backends.
+streams in place. With `cache-dit==1.5.12`, vLLM-Omni installs the input snapshots
+from [vipshop/cache-dit#1609](https://github.com/vipshop/cache-dit/pull/1609) on
+H3's wrapper instances before serving requests. Newer Cache-DiT releases use the
+native fix. This compatibility path covers only the declared Cache-DiT V1
+Pattern-3 adapter; it does not change V2, other models, or other cache backends.
 
 For H3 serving measurements,
 `benchmarks/diffusion/minimax_h3_cache_dit_benchmark.py` alternates
