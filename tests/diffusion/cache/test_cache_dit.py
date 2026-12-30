@@ -529,41 +529,130 @@ def test_h3_accepts_cache_dit_with_inplace_residual_snapshots(version):
     enable.assert_called_once()
 
 
+class _InplaceResidualBlock(torch.nn.Module):
+    def forward(self, hidden_states):
+        hidden_states.add_(1)
+        return hidden_states
+
+
+class _FakePattern3Wrapper(torch.nn.Module):
+    """Mirror CachedBlocks_Pattern_3_4_5's in-place-unsafe Fn/Mn helpers."""
+
+    def __init__(self):
+        super().__init__()
+        self.fn_blocks = torch.nn.ModuleList([_InplaceResidualBlock()])
+        self.mn_blocks = torch.nn.ModuleList([_InplaceResidualBlock()])
+
+    def _Fn_blocks(self):
+        return list(self.fn_blocks)
+
+    def _Mn_blocks(self):
+        return list(self.mn_blocks)
+
+    @staticmethod
+    def _process_block_outputs(hidden_states):
+        return hidden_states, None
+
+    def call_Fn_blocks(self, hidden_states, *args, **kwargs):
+        new_encoder_hidden_states = None
+        for block in self._Fn_blocks():
+            hidden_states = block(hidden_states)
+            hidden_states, new_encoder_hidden_states = self._process_block_outputs(hidden_states)
+        return hidden_states, new_encoder_hidden_states
+
+    def call_Mn_blocks(self, hidden_states, *args, **kwargs):
+        original_hidden_states = hidden_states
+        new_encoder_hidden_states = None
+        for block in self._Mn_blocks():
+            hidden_states = block(hidden_states)
+            hidden_states, new_encoder_hidden_states = self._process_block_outputs(hidden_states)
+        hidden_states = hidden_states.contiguous()
+        hidden_states_residual = hidden_states - original_hidden_states.to(hidden_states.device)
+        return hidden_states, new_encoder_hidden_states, hidden_states_residual
+
+
 def test_h3_residual_snapshot_backport_protects_fn_and_mn_inputs():
-    class InplaceWrapper(torch.nn.Module):
-        @staticmethod
-        def _inplace_add(hidden_states):
-            hidden_states.add_(1)
-            return hidden_states, None
-
-        def call_Fn_blocks(self, hidden_states, *args, **kwargs):
-            return self._inplace_add(hidden_states)
-
-        def call_Mn_blocks(self, hidden_states, *args, **kwargs):
-            return self._inplace_add(hidden_states)
-
     transformer = Mock(
         _cache_dit_adapter_config=CacheDiTAdapterConfig(
             block_forward_patterns={"blocks": ForwardPattern.Pattern_3},
             requires_inplace_residual_snapshot=True,
         )
     )
-    wrapper = InplaceWrapper()
-    block_adapter = SimpleNamespace(blocks=[[torch.nn.ModuleList([wrapper])]])
+    raw_block = torch.nn.Linear(2, 2)
+    wrapper = _FakePattern3Wrapper()
+    # Raw block stacks still hold original blocks; wrappers live in unified_blocks.
+    block_adapter = SimpleNamespace(
+        blocks=[[torch.nn.ModuleList([raw_block])]],
+        _vllm_omni_unified_blocks=[{"blocks": torch.nn.ModuleList([wrapper])}],
+    )
 
     with patch.object(cd_backend.backend.cache_dit, "__version__", "1.5.12"):
         cd_backend.backend._install_inplace_residual_snapshots(transformer, block_adapter)
 
-    for method_name in ("call_Fn_blocks", "call_Mn_blocks"):
-        original = torch.zeros(2)
-        output, _ = getattr(wrapper, method_name)(original)
-        assert torch.equal(original, torch.zeros(2))
-        assert torch.equal(output, torch.ones(2))
+    # Fn: caller's pre-Fn reference must survive so forward's residual is non-zero.
+    pre_fn = torch.zeros(2)
+    original_hidden_states = pre_fn
+    post_fn, _ = wrapper.call_Fn_blocks(pre_fn)
+    assert torch.equal(original_hidden_states, torch.zeros(2))
+    assert torch.equal(post_fn - original_hidden_states, torch.ones(2))
+
+    # Mn: wrapper-internal baseline must not alias the in-place output.
+    pre_mn = torch.ones(2)
+    post_mn, _, mn_residual = wrapper.call_Mn_blocks(pre_mn)
+    assert torch.equal(post_mn, torch.full((2,), 2.0))
+    assert torch.equal(mn_residual, torch.ones(2))
 
     # Refresh/re-enable must not stack another clone around either method.
+    fn_method = wrapper.call_Fn_blocks
+    mn_method = wrapper.call_Mn_blocks
     with patch.object(cd_backend.backend.cache_dit, "__version__", "1.5.12"):
         cd_backend.backend._install_inplace_residual_snapshots(transformer, block_adapter)
     assert wrapper._vllm_omni_inplace_residual_snapshots is True
+    assert wrapper.call_Fn_blocks is fn_method
+    assert wrapper.call_Mn_blocks is mn_method
+
+
+def test_h3_enable_cache_captures_custom_adapter_wrappers():
+    transformer = Mock(
+        _cache_dit_adapter_config=CacheDiTAdapterConfig(
+            block_forward_patterns={"blocks": ForwardPattern.Pattern_3},
+            requires_inplace_residual_snapshot=True,
+        )
+    )
+    pipeline = Mock(transformer=transformer)
+    wrapper = _FakePattern3Wrapper()
+    block_adapter = SimpleNamespace(
+        has_separate_cfg=False,
+        _vllm_omni_unified_blocks=None,
+    )
+
+    class FakeH3Adapter:
+        @classmethod
+        def collect_unified_blocks(cls, block_adapter, contexts_kwargs):
+            return [{"blocks": torch.nn.ModuleList([wrapper])}]
+
+        @classmethod
+        def apply(cls, target, cache_config=None, calibrator_config=None):
+            return cls.collect_unified_blocks(block_adapter, [{"cache_config": cache_config}])
+
+    with (
+        patch.object(cd_backend.backend.cache_dit, "__version__", "1.5.12"),
+        patch.object(cd_backend.backend, "_cfg_parallel_world_size", return_value=1),
+        patch.object(cd_backend.backend, "_set_cfg_parallel_cache_isolation"),
+        patch.object(cd_backend.backend, "_build_cache_context_refresh", return_value=lambda *a: None),
+    ):
+        cd_backend.enable_cache_for_dit(pipeline, SAMPLE_CACHE_CONFIG, block_adapter, FakeH3Adapter)
+
+    assert wrapper._vllm_omni_inplace_residual_snapshots is True
+    pre = torch.ones(2)
+    _, _, residual = wrapper.call_Mn_blocks(pre)
+    assert torch.equal(pre, torch.full((2,), 2.0))
+    assert torch.equal(residual, torch.ones(2))
+
+    pre_fn = torch.ones(2)
+    post_fn, _ = wrapper.call_Fn_blocks(pre_fn)
+    assert torch.equal(pre_fn, torch.ones(2))
+    assert torch.equal(post_fn - pre_fn, torch.ones(2))
 
 
 def test_wan22_custom_enabler_without_any_transformer_raises():

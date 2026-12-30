@@ -46,21 +46,57 @@ def _call_blocks_with_input_snapshot(call: Callable[..., Any], hidden_states: An
     return call(hidden_states.clone(), *args, **kwargs)
 
 
+def _call_mn_blocks_with_snapshot(wrapper: Any, hidden_states: Any, *args: Any, **kwargs: Any) -> Any:
+    """Run Pattern-3 Mn blocks with a residual baseline that blocks cannot mutate."""
+    input_snapshot = hidden_states.clone()
+    new_encoder_hidden_states = None
+    for block in wrapper._Mn_blocks():
+        hidden_states = block(hidden_states, *args, **kwargs)
+        hidden_states, new_encoder_hidden_states = wrapper._process_block_outputs(hidden_states)
+    hidden_states = hidden_states.contiguous()
+    hidden_states_residual = hidden_states - input_snapshot.to(hidden_states.device)
+    return hidden_states, new_encoder_hidden_states, hidden_states_residual
+
+
+def _snapshot_capture_adapter_cls(adapter_cls: type[CachedAdapter]) -> type[CachedAdapter]:
+    """Wrap a CachedAdapter class so its V1 wrapper instances stay reachable after apply()."""
+
+    class _SnapshotCaptureAdapter(adapter_cls):
+        @classmethod
+        def collect_unified_blocks(
+            cls, block_adapter: BlockAdapter, contexts_kwargs: list[dict[str, Any]]
+        ) -> list[dict[str, nn.ModuleList]]:
+            unified_blocks = super().collect_unified_blocks(block_adapter, contexts_kwargs)
+            block_adapter._vllm_omni_unified_blocks = unified_blocks
+            return unified_blocks
+
+    return _SnapshotCaptureAdapter
+
+
+def _needs_local_residual_snapshots(transformer: nn.Module) -> bool:
+    config = getattr(transformer, "_cache_dit_adapter_config", None)
+    return (
+        getattr(config, "requires_inplace_residual_snapshot", False) is True
+        and _cache_dit_version() < _INPLACE_RESIDUAL_SNAPSHOT_VERSION
+    )
+
+
 def _install_inplace_residual_snapshots(transformer: nn.Module, block_adapter: BlockAdapter | None) -> None:
     """Backport vipshop/cache-dit#1609 to the declared V1 Pattern_3 wrappers.
 
     Cache-DiT 1.5.12 aliases the Fn/Mn input before calling the blocks. H3 blocks
     update that tensor in place, so the saved input changes with the output and
-    the computed residual is wrong. Cloning the argument to each range preserves
-    the original input on the caller's stack. Patch only H3's wrapper instances,
-    not Cache-DiT's process-wide classes or other models.
+    the computed residual is wrong. Preserve pre-Fn inputs on the caller's stack
+    and pre-Mn snapshots inside the Mn residual, matching upstream #1609. Patch
+    only H3's wrapper instances, not Cache-DiT's classes or other models.
     """
     config = getattr(transformer, "_cache_dit_adapter_config", None)
     if getattr(config, "requires_inplace_residual_snapshot", False) is not True:
         return
     if _cache_dit_version() >= _INPLACE_RESIDUAL_SNAPSHOT_VERSION:
         return
-    if block_adapter is None or any(
+    unified_blocks = None if block_adapter is None else getattr(block_adapter, "_vllm_omni_unified_blocks", None)
+    if unified_blocks is None or any(
         pattern != ForwardPattern.Pattern_3 for pattern in config.block_forward_patterns.values()
     ):
         raise RuntimeError(
@@ -70,20 +106,20 @@ def _install_inplace_residual_snapshots(transformer: nn.Module, block_adapter: B
 
     found = 0
     patched = 0
-    for block_stacks in block_adapter.blocks:
-        for stack in block_stacks:
-            for wrapper in stack:
+    for context_map in unified_blocks:
+        for wrappers in context_map.values():
+            for wrapper in wrappers:
                 found += 1
                 if getattr(wrapper, "_vllm_omni_inplace_residual_snapshots", False):
                     continue
-                for method_name in ("call_Fn_blocks", "call_Mn_blocks"):
-                    method = getattr(wrapper, method_name, None)
-                    if not callable(method):
-                        raise RuntimeError(
-                            f"Cache-DiT wrapper {type(wrapper).__name__} has no callable {method_name}; "
-                            "cannot install the H3 residual snapshot compatibility path."
-                        )
-                    setattr(wrapper, method_name, partial(_call_blocks_with_input_snapshot, method))
+                method = getattr(wrapper, "call_Fn_blocks", None)
+                if not callable(method) or not callable(getattr(wrapper, "_Mn_blocks", None)):
+                    raise RuntimeError(
+                        f"Cache-DiT wrapper {type(wrapper).__name__} is not a supported V1 Pattern-3 wrapper; "
+                        "cannot install the H3 residual snapshot compatibility path."
+                    )
+                wrapper.call_Fn_blocks = partial(_call_blocks_with_input_snapshot, method)
+                wrapper.call_Mn_blocks = partial(_call_mn_blocks_with_snapshot, wrapper)
                 wrapper._vllm_omni_inplace_residual_snapshots = True
                 patched += 1
     if found == 0:
@@ -405,6 +441,8 @@ def enable_cache_for_dit(
         db_cache_config.enable_separate_cfg = False
     cache_target = transformer if block_adapter is None else block_adapter
     if adapter_cls is not None:
+        if _needs_local_residual_snapshots(transformer):
+            adapter_cls = _snapshot_capture_adapter_cls(adapter_cls)
         adapter_cls.apply(
             cache_target,
             cache_config=db_cache_config,
