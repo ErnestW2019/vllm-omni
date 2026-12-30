@@ -608,6 +608,44 @@ def test_h3_residual_snapshot_backport_protects_fn_and_mn_inputs():
     assert wrapper.call_Mn_blocks is mn_method
 
 
+def test_h3_enable_cache_default_adapter_captures_and_restores_wrappers():
+    from cache_dit.caching.cache_adapters.cache_adapter import CachedAdapter
+
+    transformer = Mock(
+        _cache_dit_adapter_config=CacheDiTAdapterConfig(
+            block_forward_patterns={"blocks": ForwardPattern.Pattern_3},
+            requires_inplace_residual_snapshot=True,
+        )
+    )
+    pipeline = Mock(transformer=transformer)
+    wrapper = _FakePattern3Wrapper()
+    block_adapter = SimpleNamespace(has_separate_cfg=False)
+    unified_blocks = [{"blocks": torch.nn.ModuleList([wrapper])}]
+    original_cls_dict_value = CachedAdapter.__dict__["collect_unified_blocks"]
+
+    def fake_enable_cache(target, cache_config=None, calibrator_config=None):
+        # Real cache_dit.enable_cache delegates to CachedAdapter.apply -> collect_unified_blocks.
+        CachedAdapter.collect_unified_blocks(block_adapter, [{"cache_config": cache_config}])
+
+    with patch.object(CachedAdapter, "collect_unified_blocks", classmethod(lambda cls, b, k: unified_blocks)):
+        before = CachedAdapter.__dict__["collect_unified_blocks"]
+        with (
+            patch.object(cd_backend.backend.cache_dit, "__version__", "1.5.12"),
+            patch.object(cd_backend.backend.cache_dit, "enable_cache", side_effect=fake_enable_cache),
+            patch.object(cd_backend.backend, "_cfg_parallel_world_size", return_value=1),
+            patch.object(cd_backend.backend, "_set_cfg_parallel_cache_isolation"),
+            patch.object(cd_backend.backend, "_build_cache_context_refresh", return_value=lambda *a: None),
+        ):
+            cd_backend.enable_cache_for_dit(pipeline, SAMPLE_CACHE_CONFIG, block_adapter, None)
+        assert CachedAdapter.__dict__["collect_unified_blocks"].__func__ is before.__func__
+
+    assert wrapper._vllm_omni_inplace_residual_snapshots is True
+    pre = torch.ones(2)
+    _, _, residual = wrapper.call_Mn_blocks(pre)
+    assert torch.equal(residual, torch.ones(2))
+    assert original_cls_dict_value is CachedAdapter.__dict__["collect_unified_blocks"]
+
+
 def test_h3_enable_cache_captures_custom_adapter_wrappers():
     transformer = Mock(
         _cache_dit_adapter_config=CacheDiTAdapterConfig(

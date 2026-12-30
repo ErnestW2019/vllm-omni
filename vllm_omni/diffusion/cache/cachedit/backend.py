@@ -444,35 +444,55 @@ def enable_cache_for_dit(
         db_cache_config.enable_separate_cfg = False
     cache_target = transformer if block_adapter is None else block_adapter
     captured_unified_blocks: list[list[dict[str, nn.ModuleList]]] = []
-    if adapter_cls is not None:
-        if _needs_local_residual_snapshots(transformer):
-            adapter_cls = _snapshot_capture_adapter_cls(adapter_cls, captured_unified_blocks)
-        adapter_cls.apply(
-            cache_target,
-            cache_config=db_cache_config,
-            calibrator_config=calibrator_config,
-        )
-    elif block_adapter is None:
-        try:
+    capture_snapshots = _needs_local_residual_snapshots(transformer)
+    if adapter_cls is not None and capture_snapshots:
+        adapter_cls = _snapshot_capture_adapter_cls(adapter_cls, captured_unified_blocks)
+
+    # cache_dit.enable_cache uses CachedAdapter internally for default adapters; capture its
+    # wrappers only during this H3 enable call and restore the classmethod immediately after.
+    original_collect = CachedAdapter.collect_unified_blocks
+    wrap_default_collect = adapter_cls is None and capture_snapshots
+    if wrap_default_collect:
+
+        def _capturing_collect(
+            cls: type[CachedAdapter], adapter: BlockAdapter, contexts_kwargs: list[dict[str, Any]]
+        ) -> list[dict[str, nn.ModuleList]]:
+            unified_blocks = original_collect(adapter, contexts_kwargs)
+            captured_unified_blocks.append(unified_blocks)
+            return unified_blocks
+
+        CachedAdapter.collect_unified_blocks = classmethod(_capturing_collect)
+    try:
+        if adapter_cls is not None:
+            adapter_cls.apply(
+                cache_target,
+                cache_config=db_cache_config,
+                calibrator_config=calibrator_config,
+            )
+        elif block_adapter is None:
+            try:
+                cache_dit.enable_cache(
+                    cache_target,
+                    cache_config=db_cache_config,
+                    calibrator_config=calibrator_config,
+                )
+            except ValueError as exc:
+                raise ValueError(
+                    "Failed to enable Cache-DiT for pipeline "
+                    f"{type(pipeline).__name__} with transformer "
+                    f"{type(transformer).__name__}: no model-declared "
+                    "_cache_dit_adapter_config or compatible Cache-DiT built-in "
+                    "adapter was found."
+                ) from exc
+        else:
             cache_dit.enable_cache(
                 cache_target,
                 cache_config=db_cache_config,
                 calibrator_config=calibrator_config,
             )
-        except ValueError as exc:
-            raise ValueError(
-                "Failed to enable Cache-DiT for pipeline "
-                f"{type(pipeline).__name__} with transformer "
-                f"{type(transformer).__name__}: no model-declared "
-                "_cache_dit_adapter_config or compatible Cache-DiT built-in "
-                "adapter was found."
-            ) from exc
-    else:
-        cache_dit.enable_cache(
-            cache_target,
-            cache_config=db_cache_config,
-            calibrator_config=calibrator_config,
-        )
+    finally:
+        if wrap_default_collect:
+            CachedAdapter.collect_unified_blocks = classmethod(original_collect.__func__)
 
     _install_inplace_residual_snapshots(transformer, captured_unified_blocks[-1] if captured_unified_blocks else None)
     _set_cfg_parallel_cache_isolation(transformer, _cfg_parallel_world_size())
